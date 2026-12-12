@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import backends, catalog, policy
 from .descriptor import Descriptor, OnFailure, quarantined
-from .emit import emit
+from .emit import dataset_naming, emit
 from .errors import (
     PipelineError,
     PublishBlocked,
@@ -39,6 +39,10 @@ def _dispatch(registry: dict, name: str, kind: str):
 
 def run(descriptor_path: Path, run_id: str, trace: Trace | None = None) -> None:
     """Entry point. Guarantees exactly one terminal event per run."""
+    # Before anything is read, and outside the `try` below, because a FAIL event
+    # for a misconfigured naming would itself carry the half-formed names (#20).
+    # It escapes the way UnknownApiVersion does: no event can be named yet.
+    dataset_naming()
     declared = parse(descriptor_path)  # UnknownApiVersion escapes — see below
     pipeline = as_v1(declared)
     trace = trace or Trace(run_id)

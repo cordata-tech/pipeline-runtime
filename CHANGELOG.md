@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.2.15 — 2026-12-12
+
+**Datasets can be named as OpenLineage's naming spec names a Glue table**
+(#20). With `CORDATA_DATASET_NAMING=glue`, plus `CORDATA_AWS_REGION` and
+`CORDATA_AWS_ACCOUNT_ID`, every input and output in every event is named with
+the namespace `arn:aws:glue:{region}:{account id}` and the name
+`table/{database}/{table}`, so a record built from these events and those of a
+Glue crawler or a Spark job on Glue holds each table once. A table that two
+domains touch is still one dataset, because the domain takes no part in a
+Glue name.
+
+The default stays `cordata://{domain}` and `{database}.{table}`. Unset, the
+demo's events match the published 0.2.13's field for field, apart from
+timestamps, run IDs and the version in `producer`. Changing the default is a separate decision, to be made with
+qedro, qedro-lab and the qedro console, which are built from events named the
+current way.
+
+A setting that does not parse — `glue` without an account ID, a region such as
+`Frankfurt`, or a naming other than `cordata` or `glue` — raises
+`DatasetNamingMisconfigured`, naming every problem at once, before the
+descriptor is read. `pipeline-runtime demo` refuses it before creating its
+directory. Unlike other failures, the run emits no FAIL event, since that event
+would itself carry the names the setting could not form.
+
 ## 0.2.14 — 2026-12-12
 
 **Python 3.14 is supported, and four dependency floors were raised to versions

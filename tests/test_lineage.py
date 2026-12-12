@@ -11,6 +11,7 @@ catch, and did.
 from __future__ import annotations
 
 import json
+import re
 import uuid
 
 import pytest
@@ -819,3 +820,174 @@ def test_a_parent_id_whose_run_is_not_a_uuid_is_also_refused(env, monkeypatch):
     )
     with pytest.raises(MalformedParentId, match="UUID"):
         run(FRAUD, str(uuid.uuid4()))
+
+
+# ------------------------------------------------- dataset naming (#20)
+
+GLUE = {
+    "CORDATA_DATASET_NAMING": "glue",
+    # Example values, as the README's: not a real account.
+    "CORDATA_AWS_REGION": "eu-central-1",
+    "CORDATA_AWS_ACCOUNT_ID": "123456789012",
+}
+NAMING_VARIABLES = tuple(GLUE)
+
+
+@pytest.fixture
+def default_naming(monkeypatch):
+    for key in NAMING_VARIABLES:
+        monkeypatch.delenv(key, raising=False)
+
+
+@pytest.fixture
+def glue_naming(monkeypatch):
+    for key, value in GLUE.items():
+        monkeypatch.setenv(key, value)
+
+
+def run_events(descriptor, events) -> list[dict]:
+    """The events one run emitted, picked out of the test's shared log by run id.
+
+    Position is not enough: `events()` returns every event the test has
+    written so far, so a second run's first event is still the first run's.
+    """
+    run_id = str(uuid.uuid4())
+    run(descriptor, run_id)
+    return [e for e in events() if e["run"]["runId"] == run_id]
+
+
+def datasets(events: list[dict]) -> list[dict]:
+    return [d for e in events for d in e["inputs"] + e["outputs"]]
+
+
+@pytest.mark.parametrize("descriptor", [FRAUD, CLAIMS], ids=lambda p: p.stem)
+def test_under_glue_naming_every_dataset_is_named_as_the_spec_names_a_glue_table(
+    env, events, glue_naming, descriptor
+):
+    """#20 acceptance 1. OpenLineage's naming spec, its AWS Glue row
+    (website/docs/spec/naming.md): namespace `arn:aws:glue:{region}:{account
+    id}`, name `table/{database name}/{table name}`. Every dataset in every
+    event — the terminal event's input and output, and the `.validate` event's
+    input — because one left on the old naming is the duplicate this exists to
+    stop."""
+    pipeline = load(descriptor)
+    emitted = run_events(descriptor, events)
+    named = datasets(emitted)
+    assert len(emitted) == 2 and len(named) == 3, "terminal and .validate, three datasets"
+
+    for d in named:
+        assert d["namespace"] == "arn:aws:glue:eu-central-1:123456789012"
+        assert re.fullmatch(r"table/[^/]+/[^/]+", d["name"]), d["name"]
+
+    terminal = emitted[0]
+    source, target = pipeline.source, pipeline.target
+    assert terminal["inputs"][0]["name"] == f"table/{source.database}/{source.table}"
+    assert terminal["outputs"][0]["name"] == f"table/{target.database}/{target.table}"
+
+
+def test_under_glue_naming_a_table_two_domains_read_is_still_one_dataset(env, events, glue_naming):
+    """#20 acceptance 2, the #7 property: fraud and finance both read
+    `fraud_raw.transactions`, and the two reads name one dataset. The domain
+    takes no part in a Glue name, so nothing here depends on which domain the
+    catalog records as the owner."""
+    from .paths import FINANCE
+
+    fraud = run_events(FRAUD, events)[0]
+    finance = run_events(FINANCE, events)[0]
+    assert fraud["job"]["name"] != finance["job"]["name"], "two runs, not one read twice"
+
+    read_by_fraud = (fraud["inputs"][0]["namespace"], fraud["inputs"][0]["name"])
+    read_by_finance = (finance["inputs"][0]["namespace"], finance["inputs"][0]["name"])
+    assert read_by_fraud == (
+        "arn:aws:glue:eu-central-1:123456789012",
+        "table/fraud_raw/transactions",
+    )
+    assert read_by_finance == read_by_fraud
+
+
+def _without_run_identity(event: dict) -> dict:
+    """An event with what differs between any two runs taken out."""
+    event = json.loads(json.dumps(event))
+    event.pop("eventTime")
+    event["run"].pop("runId")
+    return event
+
+
+def test_the_default_naming_is_the_one_every_earlier_release_emitted(
+    env, events, default_naming, monkeypatch
+):
+    """#20 acceptance 3: unset, and set to `cordata`, the events are the same
+    events, with every dataset in `cordata://{domain}` under its
+    `database.table`. Byte-for-byte against 0.2.13's own events was checked
+    when this landed; this keeps the two spellings of the default equal."""
+    unset = run_events(FRAUD, events)
+    monkeypatch.setenv("CORDATA_DATASET_NAMING", "cordata")
+    explicit = run_events(FRAUD, events)
+
+    assert [_without_run_identity(e) for e in explicit] == [_without_run_identity(e) for e in unset]
+    assert {(d["namespace"], d["name"]) for d in datasets(unset)} == {
+        ("cordata://fraud", "fraud_raw.transactions"),
+        ("cordata://fraud", "fraud_curated.transactions_scored"),
+    }
+
+
+@pytest.mark.parametrize(
+    ("setting", "named"),
+    [
+        ({"CORDATA_AWS_REGION": "eu-central-1"}, ["CORDATA_AWS_ACCOUNT_ID"]),
+        ({"CORDATA_AWS_ACCOUNT_ID": "123456789012"}, ["CORDATA_AWS_REGION"]),
+        ({}, ["CORDATA_AWS_REGION", "CORDATA_AWS_ACCOUNT_ID"]),
+        (
+            {"CORDATA_AWS_REGION": "Frankfurt", "CORDATA_AWS_ACCOUNT_ID": "123456789012"},
+            ["CORDATA_AWS_REGION"],
+        ),
+        (
+            {"CORDATA_AWS_REGION": "eu-central-1", "CORDATA_AWS_ACCOUNT_ID": "1234-5678-9012"},
+            ["CORDATA_AWS_ACCOUNT_ID"],
+        ),
+    ],
+    ids=["no account", "no region", "neither", "not a region", "not an account id"],
+)
+def test_an_incomplete_glue_naming_stops_the_run_before_it_starts(
+    env, events, monkeypatch, setting, named
+):
+    """#20 acceptance 5: refused before the descriptor is read, so no event —
+    not even the FAIL event every other failure produces — carries a namespace
+    like `arn:aws:glue::`. Every problem is named at once."""
+    from pipeline_runtime.errors import DatasetNamingMisconfigured
+
+    for key in NAMING_VARIABLES:
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("CORDATA_DATASET_NAMING", "glue")
+    for key, value in setting.items():
+        monkeypatch.setenv(key, value)
+
+    with pytest.raises(DatasetNamingMisconfigured) as refused:
+        run(FRAUD, str(uuid.uuid4()))
+    for variable in named:
+        assert variable in str(refused.value)
+    assert events() == []
+
+
+def test_a_naming_that_is_not_one_of_the_two_is_refused(env, events, monkeypatch):
+    from pipeline_runtime.errors import DatasetNamingMisconfigured
+
+    monkeypatch.setenv("CORDATA_DATASET_NAMING", "arn")
+    with pytest.raises(DatasetNamingMisconfigured, match=r"\['cordata', 'glue'\]"):
+        run(FRAUD, str(uuid.uuid4()))
+    assert events() == []
+
+
+def test_the_cli_names_the_naming_problem_and_exits_non_zero(env, events, monkeypatch, capsys):
+    """What an orchestrator sees: the error's name and every problem, exit 1."""
+    from pipeline_runtime.__main__ import main
+
+    monkeypatch.setenv("CORDATA_DATASET_NAMING", "glue")
+    monkeypatch.delenv("CORDATA_AWS_REGION", raising=False)
+    monkeypatch.delenv("CORDATA_AWS_ACCOUNT_ID", raising=False)
+
+    assert main([str(FRAUD)]) == 1
+    err = capsys.readouterr().err
+    assert "DatasetNamingMisconfigured" in err
+    assert "CORDATA_AWS_REGION" in err and "CORDATA_AWS_ACCOUNT_ID" in err
+    assert events() == []

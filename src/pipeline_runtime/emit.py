@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import subprocess
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -50,7 +51,7 @@ from openlineage.client.transport.file import FileConfig, FileTransport
 from . import __version__
 from .catalog import Publication
 from .descriptor import Descriptor, TableRef, quarantined
-from .errors import MalformedParentId, PipelineError
+from .errors import DatasetNamingMisconfigured, MalformedParentId, PipelineError
 from .expectations import Validation
 
 # Becomes the producer on every event; the client supplies schemaURL.
@@ -133,6 +134,75 @@ def parent_facet() -> parent_run.ParentRunFacet | None:
         job=parent_run.Job(namespace=namespace, name=name),
         root=root,
     )
+
+
+# The shape of an AWS region name, `eu-central-1` or `us-gov-west-1`, rather than
+# a list of them: AWS adds regions, and a list here would refuse the next one.
+AWS_REGION = re.compile(r"[a-z]{2,4}(?:-[a-z]+)+-\d{1,2}")
+AWS_ACCOUNT_ID = re.compile(r"\d{12}")
+NAMINGS = ("cordata", "glue")
+
+
+@attr.frozen
+class GlueCatalog:
+    """The AWS Glue Data Catalog every dataset is named in, under `glue` naming (#20).
+
+    OpenLineage's naming spec gives a table in Glue the namespace
+    `arn:aws:glue:{region}:{account id}` and the name
+    `table/{database name}/{table name}`
+    (https://openlineage.io/docs/spec/naming). A Glue crawler, Spark on Glue or
+    any other producer following the spec names the table that way, so events
+    named the same way join theirs rather than holding the table twice.
+    """
+
+    region: str
+    account_id: str
+
+    @property
+    def namespace(self) -> str:
+        return f"arn:aws:glue:{self.region}:{self.account_id}"
+
+    def name(self, ref: TableRef) -> str:
+        return f"table/{ref.database}/{ref.table}"
+
+
+def dataset_naming() -> GlueCatalog | None:
+    """How datasets are named, from `CORDATA_DATASET_NAMING`.
+
+    `None` for the default, `cordata`, which names a dataset by its owning
+    domain as every release before 0.2.15 did. `glue` names it as the spec
+    names a table in the Glue catalog that the local DuckDB one stands in for,
+    and then needs `CORDATA_AWS_REGION` and `CORDATA_AWS_ACCOUNT_ID`.
+
+    Every problem with the setting is reported at once, so fixing one does not
+    reveal the next. `run()` and `demo()` call this before anything is read,
+    so a setting that does not parse stops the run before an event can carry a
+    half-formed namespace.
+    """
+    naming = os.environ.get("CORDATA_DATASET_NAMING") or "cordata"
+    if naming not in NAMINGS:
+        raise DatasetNamingMisconfigured(
+            [f"CORDATA_DATASET_NAMING={naming!r} is not one of {list(NAMINGS)}"]
+        )
+    if naming == "cordata":
+        return None
+
+    region = os.environ.get("CORDATA_AWS_REGION", "")
+    account_id = os.environ.get("CORDATA_AWS_ACCOUNT_ID", "")
+    problems = []
+    if not AWS_REGION.fullmatch(region):
+        problems.append(
+            f"CORDATA_DATASET_NAMING=glue needs CORDATA_AWS_REGION, an AWS region "
+            f"such as 'eu-central-1'; found {region!r}"
+        )
+    if not AWS_ACCOUNT_ID.fullmatch(account_id):
+        problems.append(
+            f"CORDATA_DATASET_NAMING=glue needs CORDATA_AWS_ACCOUNT_ID, a 12-digit "
+            f"AWS account id such as '123456789012'; found {account_id!r}"
+        )
+    if problems:
+        raise DatasetNamingMisconfigured(problems)
+    return GlueCatalog(region=region, account_id=account_id)
 
 
 @attr.define
@@ -432,16 +502,23 @@ def dataset(
     columns: Sequence[Any] | None = None,
     tags: dict[str, str] | None = None,
     lifecycle: str | None = None,
+    catalog: GlueCatalog | None = None,
     **kwargs: Any,
 ) -> Any:
     """One dataset reference, carrying its schema and classification when the run knows them.
 
-    The namespace is the domain rather than the storage account: under
-    account-per-domain the same physical bucket can be reached by several
+    By default the namespace is the domain rather than the storage account:
+    under account-per-domain the same physical bucket can be reached by several
     identities, and lineage that keyed on the reader would split one dataset
     into several. The domain is the thing that stays the same — provided it is
     the domain that owns the table, so the caller passes the owner's for an
     input, not its own.
+
+    With a `catalog` (`CORDATA_DATASET_NAMING=glue`), the dataset is named as
+    the spec names that table in Glue instead, and `domain` takes no part in
+    the identity: the catalog's ARN and the table's database and name are the
+    same whichever domain reads or writes it, so a table two domains touch
+    stays one dataset under this naming too (#7, #20).
 
     `TagsDatasetFacet` is a plain `DatasetFacet`, so unlike the quality facet in
     `docs/post-corrections.md` § 1 it belongs in `facets` and is defined for an
@@ -470,7 +547,9 @@ def dataset(
                 lifecycleStateChange=LIFECYCLE[lifecycle]
             )
         )
-    return cls(namespace=f"cordata://{domain}", name=ref.fqn, facets=facets, **kwargs)
+    if catalog is None:
+        return cls(namespace=f"cordata://{domain}", name=ref.fqn, facets=facets, **kwargs)
+    return cls(namespace=catalog.namespace, name=catalog.name(ref), facets=facets, **kwargs)
 
 
 def now_utc_iso() -> str:
@@ -520,6 +599,7 @@ def emit(
     """
     client = _client()
     domain = pipeline.metadata.domain
+    catalog = dataset_naming()
     events: list[RunEvent] = []
 
     # 1. Run facets — provenance always, plus the reason if this run died (§ 4)
@@ -556,7 +636,11 @@ def emit(
     #    The input is named by the domain that owns it, which the catalog records
     #    as its `domain` tag, not by the domain reading it: a table two domains
     #    read is one dataset, and naming it by the reader made it two (#7).
+    #    Under `glue` naming the domain takes no part in the name (#20).
     owner = (source_tags or {}).get("domain", domain)
+    source = dataset(
+        pipeline.source, owner, source_columns, source_tags, catalog=catalog, cls=InputDataset
+    )
     match status:
         case "FAIL":
             inputs, outputs = [], []
@@ -565,19 +649,29 @@ def emit(
             # declared target: failing a quality rule does not make the data
             # less personal, and the side copy is the one somebody eventually
             # opens without the descriptor in front of them.
-            inputs = [
-                dataset(pipeline.source, owner, source_columns, source_tags, cls=InputDataset)
-            ]
+            inputs = [source]
             outputs = [
                 dataset(
-                    quarantined(pipeline.target), domain, target_columns, tags, lifecycle=write_mode
+                    quarantined(pipeline.target),
+                    domain,
+                    target_columns,
+                    tags,
+                    lifecycle=write_mode,
+                    catalog=catalog,
                 )
             ]
         case _:
-            inputs = [
-                dataset(pipeline.source, owner, source_columns, source_tags, cls=InputDataset)
+            inputs = [source]
+            outputs = [
+                dataset(
+                    pipeline.target,
+                    domain,
+                    target_columns,
+                    tags,
+                    lifecycle=write_mode,
+                    catalog=catalog,
+                )
             ]
-            outputs = [dataset(pipeline.target, domain, target_columns, tags, lifecycle=write_mode)]
 
     # 3. The terminal event — one per run, always
     terminal = RunEvent(
@@ -625,6 +719,7 @@ def emit(
                     # broken. Without them one dataset arrived classified in
                     # one event of a run and unclassified in the next (#10).
                     tags,
+                    catalog=catalog,
                     cls=InputDataset,
                     inputFacets={"dataQualityAssertions": result.as_facet()},
                 )

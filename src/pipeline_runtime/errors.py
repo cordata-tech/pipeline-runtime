@@ -68,3 +68,10 @@ class MalformedParentId(PipelineError):
         super().__init__(
             f"{variable}={found!r} is not '{{namespace}}/{{job}}/{{run_id}}' with run_id a UUID"
         )
+
+
+class DatasetNamingMisconfigured(PipelineError):
+    """`CORDATA_DATASET_NAMING` or the settings it needs did not parse (#20)."""
+
+    def __init__(self, problems: list[str]) -> None:
+        super().__init__("; ".join(problems))

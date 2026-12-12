@@ -205,6 +205,18 @@ publishes. The reasoning is on
 | producer and release per version | keys in `TableInput.Parameters` on `UpdateTable`, archived with each `TableVersion` | `_catalog.versions` |
 | LF-tag ontology | `lakeformation.list_lf_tags()` | `example/ontology.json` |
 | lineage transport | HTTP → the § 2 adapter → DataZone | a newline-delimited file |
+| a dataset's name in the events | `arn:aws:glue:{region}:{account id}` and `table/{database}/{table}`, as [OpenLineage's naming spec](https://openlineage.io/docs/spec/naming) names a Glue table | `cordata://{domain}` and `{database}.{table}` by default; the Glue form with `CORDATA_DATASET_NAMING=glue` |
+
+The default naming is kept for now because qedro's tests and fixtures,
+qedro-lab and the qedro console's demo data are all built from events named
+`cordata://{domain}`, and moving the default means changing them in the same
+step ([#20](https://github.com/cordata-tech/pipeline-runtime/issues/20)). It
+also differs from what any other producer emits for the same table: a Glue
+crawler or a Spark job on Glue names it by the catalog's ARN, and OpenLineage
+treats namespace plus name as a dataset's identity, so a record built from
+their events and these holds the table twice. `CORDATA_DATASET_NAMING=glue`
+names every dataset the spec's way instead, all in the one catalog that
+`CORDATA_AWS_REGION` and `CORDATA_AWS_ACCOUNT_ID` identify.
 
 The producer row was measured against Glue rather than read off the API
 reference: `UpdateTable` archives a new version by default, each `TableVersion`
@@ -246,7 +258,10 @@ part 1 § 2 rule 3 applied to the runtime itself.
 | `CORDATA_CATALOG` | `example/catalog.duckdb` | the metastore |
 | `CORDATA_WAREHOUSE` | `example/warehouse` | where `s3://…` locations land |
 | `CORDATA_ONTOLOGY` | `example/ontology.json` | the LF-tag vocabulary |
-| `CORDATA_LINEAGE_OUT` | `out/lineage.ndjson` | where events are written, when neither variable below is set |
+| `CORDATA_LINEAGE_OUT` | `out/lineage.ndjson` | where events are written, when neither `OPENLINEAGE_` variable below is set |
+| `CORDATA_DATASET_NAMING` | `cordata` | how datasets are named in the events: `cordata` as `cordata://{domain}` and `{database}.{table}`, or `glue` as OpenLineage's naming spec names a Glue table — see [What is real and what is local](#what-is-real-and-what-is-local) |
+| `CORDATA_AWS_REGION` | — | the Glue catalog's region, such as `eu-central-1`; needed by `glue` naming |
+| `CORDATA_AWS_ACCOUNT_ID` | — | the Glue catalog's 12-digit account ID, such as `123456789012`; needed by `glue` naming, which refuses to start a run without both |
 | `OPENLINEAGE_CONFIG` | — | path to an `openlineage.yml` resolving a transport the way dbt-ol and Airflow do — `composite`, `http`, `kafka`, a bucket `file` |
 | `OPENLINEAGE_URL` | — | an HTTP collector, without a config file |
 | `OPENLINEAGE_PARENT_ID` | — | `{namespace}/{job}/{run_id}` naming the task that launched this run, the way Airflow's `lineage_parent_id` and `dbt-ol` both pass it |

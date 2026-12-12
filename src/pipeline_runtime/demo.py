@@ -104,7 +104,8 @@ def demo(target: Path, out: TextIO | None = None) -> int:
     Returns a process exit status: 0 when all three ran, 1 when the directory
     is somebody else's.
     """
-    from .run import run  # both need the `run` extra, so they are imported here
+    from .emit import dataset_naming  # these need the `run` extra, so are imported here
+    from .run import run
     from .seed import seed
 
     out = out or sys.stdout
@@ -118,9 +119,11 @@ def demo(target: Path, out: TextIO | None = None) -> int:
         )
         return 1
 
-    # Before anything is written: an install missing part of its example should
-    # say so with the directory still empty, rather than after seeding it.
+    # Before anything is written: an install missing part of its example, or a
+    # dataset naming that does not parse (#20), should say so with the directory
+    # still empty, rather than after seeding it.
     found = descriptors()
+    dataset_naming()
 
     target.mkdir(parents=True, exist_ok=True)
     os.environ["CORDATA_CATALOG"] = str(target / "catalog.duckdb")

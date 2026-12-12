@@ -132,6 +132,21 @@ def test_a_directory_holding_someone_elses_files_is_refused(tmp_path, capsys):
     assert not (tmp_path / "catalog.duckdb").exists(), "it wrote despite refusing"
 
 
+def test_an_incomplete_glue_naming_is_refused_before_the_directory_is_made(tmp_path, monkeypatch):
+    """#20: the demo seeds before it runs, so the naming check in `run()` alone
+    would leave a seeded directory behind a run that never started."""
+    from pipeline_runtime.errors import DatasetNamingMisconfigured
+
+    monkeypatch.setenv("CORDATA_DATASET_NAMING", "glue")
+    monkeypatch.delenv("CORDATA_AWS_REGION", raising=False)
+    monkeypatch.delenv("CORDATA_AWS_ACCOUNT_ID", raising=False)
+
+    target = tmp_path / "demo"
+    with pytest.raises(DatasetNamingMisconfigured):
+        demo(target, out=io.StringIO())
+    assert not target.exists()
+
+
 def test_a_directory_holding_only_its_own_output_is_reused(ran):
     """A second demo into the same directory is the obvious thing to try, and it
     reports its own three runs rather than six.
