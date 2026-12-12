@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.2.14 — 2026-12-12
+
+**Python 3.14 is supported, and four dependency floors were raised to versions
+that actually work** (#22). The floors in `pyproject.toml` had never been
+installed together, and four of them failed when CI's new `lowest` job did,
+on Python 3.12:
+
+- `openlineage-python` goes from 1.20 to 1.47. Releases before 1.27 lack the
+  `tags_dataset` facet `emit.py` imports, so the package failed at import, and
+  releases before 1.47 lack the `expected` and `actual` fields the
+  data-quality assertions carry, so every validation failed.
+- `great_expectations` goes from 1.0 to 1.7. Earlier releases require pandas
+  below 2.2 while this package requires 2.2 or later, so nothing below 1.7
+  could be installed alongside it.
+- `duckdb` goes from 1.1 to 1.1.1, because 1.1.0 crashes the interpreter when
+  `catalog.register` writes a pipeline's output.
+- `pyyaml` goes from 6 to 6.0.1, because 6.0 ships no wheel for 3.12 and its
+  source distribution no longer builds.
+
+An install that already resolved to newer versions, which is what pip picks,
+does not change. One pinned below a new floor stops resolving instead of
+failing at run time.
+
+CI now runs on Python 3.12, 3.13 and 3.14 against the newest dependencies and
+records the versions each run used in its summary. It also runs the suite
+against the lowest allowed versions on 3.12, and runs both every Monday. A
+failed scheduled run opens an issue, or comments on the one already open. The
+release workflow installs the built wheel into clean environments on 3.14 as
+well as 3.12.
+
 ## 0.2.13 — 2026-11-21
 
 **A run now names the task that launched it, when the orchestrator says so**

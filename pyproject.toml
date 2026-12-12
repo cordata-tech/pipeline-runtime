@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cordata-pipeline-runtime"
-version = "0.2.13"
+version = "0.2.14"
 description = "Runnable reference implementation of the descriptor-driven pipeline executor"
 readme = "README.md"
 license = "MIT"
@@ -19,23 +19,31 @@ authors = [{ name = "Cordata", email = "hello@cordata.tech" }]
 classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
 ]
 # The base install is the descriptor model, the policy resolution and the
 # example data — what a tool reading the model needs (catalog-mcp,
 # cordata-tech/platform#26). Running a pipeline needs the `run` extra.
+#
+# Every lower bound here and in `run` is the oldest release the suite passes
+# against on Python 3.12, which CI's `lowest` job checks (#22). Four were
+# raised to get there: pyyaml 6.0 ships no 3.12 wheel and fails to build,
+# duckdb 1.1.0 crashes in `catalog.register`, great_expectations before 1.7
+# caps pandas below 2.2, and openlineage-python before 1.47 lacks the
+# `tags_dataset` facet and the `expected`/`actual` fields on an assertion.
 dependencies = [
     "pydantic>=2.9",
-    "pyyaml>=6",
+    "pyyaml>=6.0.1",
 ]
 
 [project.optional-dependencies]
 run = [
-    "duckdb>=1.1",
+    "duckdb>=1.1.1",
     "pandas>=2.2",
     "numpy>=1.26",
     "pyarrow>=16",
-    "great_expectations>=1.0",
-    "openlineage-python>=1.20",
+    "great_expectations>=1.7",
+    "openlineage-python>=1.47",
 ]
 test = ["cordata-pipeline-runtime[run]", "pytest>=8"]
 # Pinned exactly, unlike everything else here. A ruff release changes which

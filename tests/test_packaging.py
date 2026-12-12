@@ -77,6 +77,41 @@ def test_the_lowest_classifier_is_the_floor_requires_python_promises():
     assert classifier_versions()[0] == (int(floor[1]), int(floor[2]))
 
 
+def workflow(name: str) -> dict:
+    return yaml.safe_load((REPO / ".github/workflows" / name).read_text(encoding="utf-8"))
+
+
+def as_version(v: object) -> tuple[int, int]:
+    major, minor = str(v).split(".")
+    return int(major), int(minor)
+
+
+def test_the_dependency_floors_are_tested_on_the_python_floor():
+    """The lowest-versions job proves the floors in `pyproject.toml` (#22).
+
+    It runs on one interpreter, and it has to be the oldest the classifiers
+    list: that is where the oldest numpy and pandas wheels exist, and the
+    combination a user on the floor Python with old pins would really get.
+    """
+    steps = workflow("ci.yml")["jobs"]["lowest"]["steps"]
+    pythons = [s["with"]["python-version"] for s in steps if "setup-python" in s.get("uses", "")]
+    assert [as_version(v) for v in pythons] == [classifier_versions()[0]]
+    install = next(s["run"] for s in steps if s.get("name") == "Install at the floors")
+    assert "--resolution lowest-direct" in install
+
+
+def test_the_release_installs_the_wheel_on_the_oldest_and_newest_python_ci_runs():
+    """A wheel CI passed on 3.14 could still fail to install there from PyPI.
+
+    The release workflow's clean-venv checks are the only place the built wheel
+    is installed away from the checkout, so they run at both ends of the
+    matrix rather than on the floor alone.
+    """
+    matrix = workflow("release.yml")["jobs"]["build"]["strategy"]["matrix"]["python-version"]
+    ends = [ci_versions()[0], ci_versions()[-1]]
+    assert sorted(as_version(v) for v in matrix) == ends
+
+
 # ------------------------------------------------- what an install carries
 
 

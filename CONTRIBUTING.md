@@ -70,6 +70,19 @@ CI runs exactly those. `test_post_conformance.py` skips in CI, because it needs
 the site repository, which is private. `pre-commit install` (once) runs ruff
 and codespell, at the versions CI uses, before each commit.
 
+CI also runs the suite once against the lowest version of each dependency that
+`pyproject.toml` allows, on Python 3.12, and runs everything again every Monday
+so that a dependency release breaking the executor is found by a scheduled run,
+which opens an issue, before a reader's quickstart finds it. A change that
+raises or relies on a newer dependency feature has to move the floor with it;
+to try the floors before pushing, with [uv](https://docs.astral.sh/uv/):
+
+```bash
+uv venv --python 3.12 .venv-lowest
+VIRTUAL_ENV=.venv-lowest uv pip install --resolution lowest-direct -e ".[test]"
+./.venv-lowest/bin/python -m pytest
+```
+
 ## How a change gets in
 
 Fork, branch, open a pull request. That is the only route — `main` takes no

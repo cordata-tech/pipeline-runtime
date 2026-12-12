@@ -14,7 +14,7 @@ describe, and nothing wider than that.
 - **Fork, branch, open a pull request against `main`.** Contributors do not push to
   `main`, and do not create, move or delete a `v*` tag: pushing one publishes to PyPI,
   where a version can never be reused. Releases are the maintainer's.
-- **The checks have to pass**, the same ones CI runs on Python 3.12 and 3.13:
+- **The checks have to pass**, the same ones CI runs on Python 3.12, 3.13 and 3.14:
 
   ```bash
   python3.12 -m venv .venv && ./.venv/bin/pip install -e ".[dev]"

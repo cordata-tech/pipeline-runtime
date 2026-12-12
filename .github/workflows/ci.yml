@@ -4,19 +4,28 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Weekly as well as on every change, because a dependency release can break
+  # the executor while nothing here moves, and the first to notice would
+  # otherwise be a reader whose quickstart fails (#22). Monday, an hour after
+  # security.yml, so the two weekly reports do not land on one runner queue.
+  schedule:
+    - cron: "17 6 * * 1"
 
 permissions:
   contents: read
 
 jobs:
+  # Against the newest release of every dependency that resolves, which is what
+  # a reader installing today gets.
   test:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        # 3.12 is the floor the published code needs; 3.13 catches the
-        # deprecations that turn into breakage a release later.
-        python-version: ["3.12", "3.13"]
+        # 3.12 is the floor the published code needs; the newest is what a
+        # reader installing today is most likely to have, and the one between
+        # them catches deprecations a release before they turn into breakage.
+        python-version: ["3.12", "3.13", "3.14"]
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -30,6 +39,19 @@ jobs:
 
       - name: Install
         run: pip install -e ".[dev]"
+
+      # A passing run should say what it passed against, so a later failure can
+      # be read as "this release of that dependency" rather than guessed at.
+      - name: Record the versions this run used
+        env:
+          PYTHON_VERSION: ${{ matrix.python-version }}
+        run: |
+          {
+            echo "### Python $PYTHON_VERSION, newest dependencies"
+            echo '```'
+            pip freeze --exclude-editable
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Lint
         run: |
@@ -51,3 +73,71 @@ jobs:
         run: |
           python -m tools.seed --drift
           ! python -m pipeline_runtime example/domains/fraud/pipelines/transactions_scored.yml
+
+  # Against the lowest version of every direct dependency that pyproject.toml
+  # allows. A floor is a claim that pip may install that version, and until
+  # #22 nothing checked it: `openlineage-python>=1.20` admitted releases that
+  # lack facet classes emit.py imports. On the Python floor only, because the
+  # oldest releases of numpy and pandas publish no wheels for newer versions.
+  lowest:
+    name: lowest dependencies (3.12)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+
+      # pip has no lowest-version resolution; uv does, for the direct
+      # dependencies only, leaving theirs to resolve as a user's would.
+      - name: Install at the floors
+        run: |
+          pip install uv==0.13.13
+          uv pip install --system --resolution lowest-direct -e ".[test]"
+
+      - name: Record the versions this run used
+        run: |
+          {
+            echo "### Python 3.12, lowest dependencies"
+            echo '```'
+            pip freeze --exclude-editable
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Test
+        run: pytest -q
+
+      - name: The quickstart in the README still works
+        run: |
+          python -m tools.seed --clean
+          python -m pipeline_runtime example/domains/fraud/pipelines/transactions_scored.yml
+          python -m pipeline_runtime example/domains/policy/pipelines/claims_ingest.yml
+          test -s out/lineage.ndjson
+
+  # A scheduled run has nobody watching it. Without this, a red weekly run
+  # shows only on the README's badge and the Actions tab, so it opens an issue,
+  # or comments on the one already open rather than filing the same one again.
+  report:
+    name: Report a failed weekly run
+    needs: [test, lowest]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write # to open the issue, or comment on the open one; no checkout
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="The weekly test run failed"
+          open=$(gh issue list --state open --search "\"$title\" in:title" --json number,title \
+            --jq "map(select(.title == \"$title\")) | .[0].number // empty")
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body "Failed again: $RUN_URL"
+          else
+            gh issue create --title "$title" --label bug --body "The scheduled CI run failed with nothing in this repository having changed, so a dependency release is the likely cause. The run's summary lists the version of every package it installed: $RUN_URL"
+          fi
