@@ -622,17 +622,26 @@ def test_the_namespace_is_the_domain_not_the_bucket(emitted):
     assert event["inputs"][0]["namespace"] == f"cordata://{pipeline.metadata.domain}"
 
 
-def test_a_table_two_domains_read_is_one_dataset(emitted):
+def test_a_table_two_domains_read_is_one_dataset(env, events):
     """#7: the input is named by the domain that owns it, not the one reading it.
 
     Fraud and finance both read `fraud_raw.transactions`. OpenLineage takes
     namespace plus name as a dataset's identity, so naming the input by the
     reader made it two datasets, and a lineage graph lost finance's read.
+
+    Each run's events are picked out by run id. Until 0.2.15 this took the
+    first event of the test's log after each run, which after the second run
+    was still fraud's, so the test compared fraud's read with itself and would
+    have passed with #7 undone.
     """
     from .paths import FINANCE
 
-    fraud = emitted(FRAUD)[0]["inputs"][0]
-    finance = emitted(FINANCE)[0]["inputs"][0]
+    fraud_run = run_events(FRAUD, events)[0]
+    finance_run = run_events(FINANCE, events)[0]
+    assert fraud_run["job"]["name"] != finance_run["job"]["name"], "two runs, not one read twice"
+
+    fraud = fraud_run["inputs"][0]
+    finance = finance_run["inputs"][0]
     assert (fraud["namespace"], fraud["name"]) == ("cordata://fraud", "fraud_raw.transactions")
     assert (finance["namespace"], finance["name"]) == (fraud["namespace"], fraud["name"])
 
